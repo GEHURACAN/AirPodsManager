@@ -19,12 +19,18 @@ class AirPodsScanner(private val bluetoothAdapter: BluetoothAdapter) {
 
     private var scanning = false
     private var packets = 0
+    private val samples = sortedMapOf<Int, String>()
 
     private val callback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val data = result.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
             packets++
-            _debug.value = "Paquetes: $packets | ${data.size} bytes | señal ${result.rssi}"
+            // Solo muestras de dispositivos muy cercanos
+            if (result.rssi > -55) {
+                samples[data.size] = data.joinToString(" ") { "%02X".format(it) }
+            }
+            val dump = samples.entries.joinToString("\n\n") { "${it.key} bytes:\n${it.value}" }
+            _debug.value = "Paquetes: $packets\n\n$dump"
             AirPodsParser.parse(data)?.let { _status.value = it }
         }
 
