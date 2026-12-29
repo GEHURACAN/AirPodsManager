@@ -1,74 +1,119 @@
 package com.geo.airpodsmanager
 
 import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import android.app.PendingIntent
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.*
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
+import kotlinx.coroutines.*
 
-class AirPodsScanner(private val bluetoothAdapter: BluetoothAdapter) {
+object AirPodsStore {
+    fun prefs(context: Context) =
+        context.getSharedPreferences("airpods_prefs", Context.MODE_PRIVATE)
 
-    private val _status = MutableStateFlow<AirPodsStatus?>(null)
-    val status: StateFlow<AirPodsStatus?> = _status
-
-    private val _debug = MutableStateFlow("Sin iniciar")
-    val debug: StateFlow<String> = _debug
-
-    private var scanning = false
-    private var packets = 0
-    private val samples = sortedMapOf<Int, String>()
-
-    private val callback = object : ScanCallback() {
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val data = result.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
-            packets++
-            // Solo muestras de dispositivos muy cercanos
-            if (result.rssi > -55) {
-                samples[data.size] = data.joinToString(" ") { "%02X".format(it) }
-            }
-            val dump = samples.entries.joinToString("\n\n") { "${it.key} bytes:\n${it.value}" }
-            _debug.value = "Paquetes: $packets\n\n$dump"
-            AirPodsParser.parse(data)?.let { _status.value = it }
-        }
-
-        override fun onScanFailed(errorCode: Int) {
-            scanning = false
-            _debug.value = "Falló el escaneo, código $errorCode"
-        }
+    // Devuelve false si no hay nada nuevo (así no se gasta batería redibujando)
+    fun save(context: Context, s: AirPodsStatus): Boolean {
+        val p = prefs(context)
+        val now = System.currentTimeMillis()
+        val key = "${s.leftBattery},${s.rightBattery},${s.caseBattery}," +
+            "${s.isLeftCharging},${s.isRightCharging},${s.isCaseCharging}"
+        if (key == p.getString("key", null) && now - p.getLong("time", 0) < 60_000) return false
+        p.edit()
+            .putString("key", key)
+            .putString("model", s.modelName)
+            .putInt("left", s.leftBattery)
+            .putInt("right", s.rightBattery)
+            .putInt("case", s.caseBattery)
+            .putBoolean("leftChg", s.isLeftCharging)
+            .putBoolean("rightChg", s.isRightCharging)
+            .putBoolean("caseChg", s.isCaseCharging)
+            .putLong("time", now)
+            .apply()
+        return true
     }
 
-    fun report(message: String) {
-        _debug.value = message
+    suspend fun updateWidgets(context: Context) {
+        val p = prefs(context)
+        GlanceAppWidgetManager(context).getGlanceIds(AirPodsWidget::class.java).forEach { id ->
+            updateAppWidgetState(context, id) { state ->
+                listOf("left", "right", "case").forEach {
+                    state[intPreferencesKey(it)] = p.getInt(it, -1)
+                }
+            }
+            AirPodsWidget().update(context, id)
+        }
+    }
+}
+
+object AirPodsScanner {
+    private const val MIN_RSSI = -65
+
+    private fun leScanner(context: Context): BluetoothLeScanner? =
+        context.getSystemService(BluetoothManager::class.java).adapter
+            ?.takeIf { it.isEnabled }?.bluetoothLeScanner
+
+    private val filters = listOf(
+        ScanFilter.Builder().setManufacturerData(0x004C, byteArrayOf(0x07)).build()
+    )
+
+    private fun settings(mode: Int) = ScanSettings.Builder().setScanMode(mode).build()
+
+    fun read(result: ScanResult): AirPodsStatus? {
+        if (result.rssi < MIN_RSSI) return null
+        val data = result.scanRecord?.getManufacturerSpecificData(0x004C) ?: return null
+        return AirPodsParser.parse(data)
     }
 
     @SuppressLint("MissingPermission")
-    fun start() {
-        if (scanning) return
-        val scanner = bluetoothAdapter.bluetoothLeScanner
-        if (!bluetoothAdapter.isEnabled || scanner == null) {
-            report("Bluetooth apagado")
+    fun startForeground(context: Context, callback: ScanCallback): Boolean {
+        val scanner = leScanner(context) ?: return false
+        return runCatching {
+            scanner.startScan(filters, settings(ScanSettings.SCAN_MODE_LOW_LATENCY), callback)
+        }.isSuccess
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopForeground(context: Context, callback: ScanCallback) {
+        runCatching { leScanner(context)?.stopScan(callback) }
+    }
+
+    // Escaneo de bajo consumo que Android mantiene aunque la app esté cerrada
+    @SuppressLint("MissingPermission")
+    fun startBackground(context: Context) {
+        val scanner = leScanner(context) ?: return
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val intent = PendingIntent.getBroadcast(
+            context, 1, Intent(context, ScanReceiver::class.java), flags
+        )
+        runCatching {
+            scanner.stopScan(intent)
+            scanner.startScan(filters, settings(ScanSettings.SCAN_MODE_LOW_POWER), intent)
+        }
+    }
+}
+
+class ScanReceiver : BroadcastReceiver() {
+    @Suppress("DEPRECATION")
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            AirPodsScanner.startBackground(context)
             return
         }
-        val filter = ScanFilter.Builder()
-            .setManufacturerData(0x004C, byteArrayOf(0x07))
-            .build()
-        val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
-        report("Escaneando, 0 paquetes")
-        scanning = true
-        scanner.startScan(listOf(filter), settings, callback)
-    }
-
-    @SuppressLint("MissingPermission")
-    fun stop() {
-        if (!scanning) return
-        scanning = false
-        if (bluetoothAdapter.isEnabled) {
-            bluetoothAdapter.bluetoothLeScanner?.stopScan(callback)
+        val status = intent
+            .getParcelableArrayListExtra<ScanResult>(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT)
+            ?.sortedByDescending { it.rssi }
+            ?.firstNotNullOfOrNull { AirPodsScanner.read(it) } ?: return
+        if (!AirPodsStore.save(context, status)) return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try { AirPodsStore.updateWidgets(context) } finally { pending.finish() }
         }
     }
 }
