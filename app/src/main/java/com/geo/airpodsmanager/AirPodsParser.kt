@@ -27,7 +27,8 @@ object AirPodsParser {
     )
 
     fun parse(data: ByteArray): AirPodsStatus? {
-        if (data.size < 27 || data[0].toInt() != 0x07) return null
+        // Solo usamos los primeros 8 bytes
+        if (data.size < 8 || data[0].toInt() != 0x07 || data[2].toInt() != 0x01) return null
 
         val modelId = "%02X%02X".format(data[3], data[4])
         val modelName = MODEL_MAP[modelId] ?: "AirPods ($modelId)"
