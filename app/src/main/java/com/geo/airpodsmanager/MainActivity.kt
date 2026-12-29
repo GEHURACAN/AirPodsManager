@@ -22,36 +22,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.glance.appwidget.updateAll
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private var scanner: AirPodsScanner? = null
+    private val scanner by lazy {
+        AirPodsScanner(getSystemService(BluetoothManager::class.java).adapter)
+    }
+
+    private val permissions: Array<String>
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            )
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        if (results.values.all { it }) {
-            scanner?.start()
-        }
-    }
+    ) { startIfAllowed() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        val adapter = btManager.adapter
-        if (adapter != null) {
-            scanner = AirPodsScanner(adapter)
-        }
-
-        requestNeededPermissions()
-
         setContent {
-            val status by scanner?.status?.collectAsState() ?: remember { mutableStateOf(null) }
-            val scope = rememberCoroutineScope()
+            val status by scanner.status.collectAsState()
+            val debug by scanner.debug.collectAsState()
 
-            // Guardar en SharedPreferences y actualizar el widget cuando lleguen datos nuevos
             LaunchedEffect(status) {
                 status?.let { s ->
                     getSharedPreferences("airpods_prefs", Context.MODE_PRIVATE).edit()
@@ -60,9 +60,7 @@ class MainActivity : ComponentActivity() {
                         .putInt("right", s.rightBattery)
                         .putInt("case", s.caseBattery)
                         .apply()
-                    scope.launch {
-                        AirPodsWidget().updateAll(this@MainActivity)
-                    }
+                    AirPodsWidget().updateAll(this@MainActivity)
                 }
             }
 
@@ -71,38 +69,39 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = Color(0xFF121216)
                 ) {
-                    AirPodsScreen(status = status)
+                    AirPodsScreen(status, debug)
                 }
             }
         }
+
+        if (!hasPermissions()) permissionLauncher.launch(permissions)
     }
 
-    private fun requestNeededPermissions() {
-        val perms = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms.add(Manifest.permission.BLUETOOTH_SCAN)
-            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
+    override fun onStart() {
+        super.onStart()
+        startIfAllowed()
+    }
 
-        val missing = perms.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isEmpty()) {
-            scanner?.start()
+    override fun onStop() {
+        super.onStop()
+        scanner.stop()
+    }
+
+    private fun hasPermissions() = permissions.all {
+        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun startIfAllowed() {
+        if (hasPermissions()) {
+            scanner.start()
         } else {
-            permissionLauncher.launch(missing.toTypedArray())
+            scanner.report("Faltan permisos (Ajustes > Apps > AirPods Manager)")
         }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        scanner?.stop()
     }
 }
 
 @Composable
-fun AirPodsScreen(status: AirPodsStatus?) {
+fun AirPodsScreen(status: AirPodsStatus?, debug: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -117,11 +116,7 @@ fun AirPodsScreen(status: AirPodsStatus?) {
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = if (status != null) "Conectado vía BLE" else "Abre la tapa del estuche cerca del teléfono",
-            color = Color.Gray,
-            fontSize = 14.sp
-        )
+        Text(text = debug, color = Color.Gray, fontSize = 14.sp)
         Spacer(modifier = Modifier.height(28.dp))
 
         Row(
