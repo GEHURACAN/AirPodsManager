@@ -3,47 +3,62 @@ package com.geo.airpodsmanager
 import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.glance.GlanceId
-import androidx.glance.GlanceModifier
+import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.glance.*
+import androidx.glance.action.actionStartActivity
+import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
-import androidx.glance.background
 import androidx.glance.layout.*
+import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 
 class AirPodsWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val prefs = context.getSharedPreferences("airpods_prefs", Context.MODE_PRIVATE)
-        val left = prefs.getInt("left", -1)
-        val right = prefs.getInt("right", -1)
-        val case = prefs.getInt("case", -1)
-
-        fun fmt(v: Int) = if (v >= 0) "$v%" else "--"
+        val saved = AirPodsStore.prefs(context)
 
         provideContent {
+            val state = currentState<Preferences>()
+            fun value(k: String) = state[intPreferencesKey(k)] ?: saved.getInt(k, -1)
+
             Row(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .background(Color(0xFF1E1E24))
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .background(Color(0xFF17171C))
+                    .cornerRadius(24.dp)
+                    .padding(8.dp)
+                    .clickable(actionStartActivity<MainActivity>()),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = "L", style = TextStyle(color = ColorProvider(Color.LightGray)))
-                    Text(text = fmt(left), style = TextStyle(color = ColorProvider(Color.White)))
-                }
-                Spacer(modifier = GlanceModifier.width(16.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = "R", style = TextStyle(color = ColorProvider(Color.LightGray)))
-                    Text(text = fmt(right), style = TextStyle(color = ColorProvider(Color.White)))
-                }
-                Spacer(modifier = GlanceModifier.width(16.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = "Estuche", style = TextStyle(color = ColorProvider(Color.LightGray)))
-                    Text(text = fmt(case), style = TextStyle(color = ColorProvider(Color(0xFF4ADE80))))
+                listOf("Izq" to "left", "Der" to "right", "Estuche" to "case").forEach { (label, k) ->
+                    val v = value(k)
+                    val color = when {
+                        v < 0 -> Color.Gray
+                        v <= 20 -> Color(0xFFF87171)
+                        else -> Color(0xFF4ADE80)
+                    }
+                    Column(
+                        modifier = GlanceModifier.defaultWeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = if (v >= 0) "$v%" else "--",
+                            style = TextStyle(
+                                color = ColorProvider(color),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Text(
+                            text = label,
+                            style = TextStyle(color = ColorProvider(Color.LightGray), fontSize = 11.sp)
+                        )
+                    }
                 }
             }
         }
