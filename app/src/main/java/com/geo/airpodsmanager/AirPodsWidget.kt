@@ -29,7 +29,7 @@ class AirPodsWidget : GlanceAppWidget() {
                     .background(Color(0xFF1E1E24))
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Alignment.CenterHorizontally
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(text = "L", style = TextStyle(color = ColorProvider(Color.LightGray)))
